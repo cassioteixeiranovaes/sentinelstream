@@ -1,0 +1,8 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+websockets>=13.0
+redis>=5.2.0
+pydantic>=2.9.0
+river>=0.21.2
+numpy>=1.26.0
+duckdb>=1.1.0
