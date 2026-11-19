@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SentinelStream — Supervisão de Mercado & Auditoria</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen font-sans">
+  <!-- Cabeçalho e Navegação por Abas -->
+  <header class="border-b border-slate-800 bg-slate-900/90 px-6 py-4 flex flex-wrap justify-between items-center gap-4">
+    <div class="flex items-center gap-3">
+      <div class="w-3 h-3 rounded-full bg-emerald-400 animate-pulse" id="ws-indicator"></div>
+      <div>
+        <h1 class="text-xl font-bold tracking-tight text-white">
+          SentinelStream <span class="text-emerald-400 text-sm font-mono ml-2">SURVEILLANCE & AUDIT</span>
+        </h1>
+        <p class="text-xs text-slate-400">Baixa Latência • Welford Z-Score • Sliding Window OTR • Half-Space Trees • DuckDB</p>
+      </div>
+    </div>
+
+    <div class="flex items-center gap-3">
+      <!-- Seletor de Abas -->
+      <nav class="flex bg-slate-950 p-1 rounded-lg border border-slate-800">
+        <button
+          id="tab-btn-live"
+          onclick="switchTab('live')"
+          class="px-4 py-1.5 text-xs font-semibold rounded-md bg-emerald-600 text-white transition"
+        >
+          ⚡ Monitoramento Live
+        </button>
+        <button
+          id="tab-btn-audit"
+          onclick="switchTab('audit')"
+          class="px-4 py-1.5 text-xs font-semibold rounded-md text-slate-400 hover:text-white transition"
+        >
+          🗄️ Auditoria Histórica (DuckDB)
+        </button>
+      </nav>
+
+      <span id="ws-status" class="text-xs font-mono px-3 py-1.5 rounded-full bg-emerald-950 text-emerald-400 border border-emerald-800">
+        CONECTANDO...
+      </span>
+    </div>
+  </header>
+
+  <!-- ABA 1: MONITORAMENTO LIVE (WEBSOCKETS) -->
+  <main id="view-live" class="p-6 max-w-7xl mx-auto space-y-6">
+    <!-- Cards de Métricas Live -->
+    <section class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400 uppercase font-semibold">Ticks Recebidos (Sessão)</p>
+        <p id="kpi-ticks" class="text-2xl font-bold text-white mt-1 font-mono">0</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400 uppercase font-semibold">Alertas Disparados</p>
+        <p id="kpi-alerts" class="text-2xl font-bold text-rose-400 mt-1 font-mono">0</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400 uppercase font-semibold">Latência Média Detecção</p>
+        <p id="kpi-latency" class="text-2xl font-bold text-emerald-400 mt-1 font-mono">0 ms</p>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <p class="text-xs text-slate-400 uppercase font-semibold">Aderência Ground Truth</p>
+        <p id="kpi-accuracy" class="text-2xl font-bold text-amber-400 mt-1 font-mono">—</p>
+      </div>
+    </section>
+
+    <!-- Grid Principal: Gráfico + Fila de Alertas -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <div class="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col">
+        <div class="flex justify-between items-center mb-4">
+          <div>
+            <h2 class="text-sm font-semibold text-slate-200">Monitoramento de Preço Intraday (Tick-by-Tick)</h2>
+            <p class="text-xs text-slate-400">Selecione o ativo para acompanhar saltos fora da banda de volatilidade</p>
+          </div>
+          <div class="flex gap-2" id="ticker-buttons">
+            <button onclick="selectTicker('PETR4')" class="ticker-btn px-3 py-1 text-xs font-mono rounded bg-emerald-600 text-white">PETR4</button>
+            <button onclick="selectTicker('VALE3')" class="ticker-btn px-3 py-1 text-xs font-mono rounded bg-slate-800 text-slate-300">VALE3</button>
+            <button onclick="selectTicker('ITUB4')" class="ticker-btn px-3 py-1 text-xs font-mono rounded bg-slate-800 text-slate-300">ITUB4</button>
+            <button onclick="selectTicker('BBDC4')" class="ticker-btn px-3 py-1 text-xs font-mono rounded bg-slate-800 text-slate-300">BBDC4</button>
+          </div>
+        </div>
+        <div class="relative h-72 w-full">
+          <canvas id="priceChart"></canvas>
+        </div>
+      </div>
+
+      <!-- Feed de Alertas Críticos -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col h-[400px]">
+        <h2 class="text-sm font-semibold text-rose-400 mb-3 flex items-center justify-between">
+          <span>🚨 Alertas de Supervisão</span>
+          <span class="text-xs font-normal text-slate-400">Tempo Real</span>
+        </h2>
+        <div id="alerts-feed" class="flex-1 overflow-y-auto space-y-3 pr-1">
+          <p id="empty-alerts" class="text-xs text-slate-500 text-center mt-16">Aguardando anomalias no fluxo de eventos...</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tape de Eventos Recentes -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+      <h2 class="text-sm font-semibold text-slate-200 mb-3">📊 Tape de Negócios e Ordens (Últimos 12 eventos)</h2>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs font-mono">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400">
+              <th class="py-2 px-3">Hora</th>
+              <th class="py-2 px-3">Ativo</th>
+              <th class="py-2 px-3">Evento</th>
+              <th class="py-2 px-3">Lado</th>
+              <th class="py-2 px-3">Preço (R$)</th>
+              <th class="py-2 px-3">Quantidade</th>
+              <th class="py-2 px-3">Participante</th>
+            </tr>
+          </thead>
+          <tbody id="ticks-table" class="divide-y divide-slate-800/60"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <!-- ABA 2: AUDITORIA HISTÓRICA (DUCKDB & PARQUET) -->
+  <main id="view-audit" class="hidden p-6 max-w-7xl mx-auto space-y-6">
+    <!-- Barra de Ações da Auditoria -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-wrap justify-between items-center gap-4">
+      <div>
+        <h2 class="text-base font-bold text-white">Trilha de Auditoria Regulatória (DuckDB OLAP)</h2>
+        <p class="text-xs text-slate-400 mt-0.5">
+          Consulta analítica sobre alertas persistidos de forma assíncrona via Consumer Group independente.
+        </p>
+      </div>
+      <div class="flex items-center gap-3">
+        <button
+          onclick="loadAuditData()"
+          class="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+        >
+          🔄 Atualizar Consulta
+        </button>
+        <a
+          href="/audit/export"
+          download="sentinel_audit_trail.parquet"
+          class="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition flex items-center gap-2"
+        >
+          ⬇️ Baixar Trilha (.Parquet)
+        </a>
+      </div>
+    </section>
+
+    <!-- Resumo Consolidado: Por Tipo de Anomalia & Ranking de Participantes -->
+    <section class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <!-- KPI Total Histórico -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5 flex flex-col justify-center">
+        <p class="text-xs text-slate-400 uppercase font-semibold">Total de Alertas Auditados (DB)</p>
+        <p id="audit-total-kpi" class="text-4xl font-bold text-emerald-400 mt-2 font-mono">0</p>
+        <p class="text-xs text-slate-500 mt-2">Armazenados em <code class="text-slate-300">data/surveillance.duckdb</code></p>
+      </div>
+
+      <!-- Agregação por Tipo de Anomalia -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <h3 class="text-xs text-slate-400 uppercase font-semibold mb-3">Distribuição por Tipologia</h3>
+        <div id="audit-by-type" class="space-y-2.5 text-xs">
+          <p class="text-slate-500">Carregando métricas...</p>
+        </div>
+      </div>
+
+      <!-- Ranking por Participante / Corretora -->
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+        <h3 class="text-xs text-slate-400 uppercase font-semibold mb-3">Ranking por Participante (Intermediário)</h3>
+        <div id="audit-by-participant" class="space-y-2.5 text-xs">
+          <p class="text-slate-500">Carregando ranking...</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Tabela Completa dos Últimos 50 Alertas Persistidos -->
+    <section class="bg-slate-900 border border-slate-800 rounded-xl p-5">
+      <h3 class="text-sm font-semibold text-slate-200 mb-3">📑 Registro Histórico de Alertas (Últimos 50 registros)</h3>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left border-collapse text-xs font-mono">
+          <thead>
+            <tr class="border-b border-slate-800 text-slate-400">
+              <th class="py-2.5 px-3">Data/Hora (UTC)</th>
+              <th class="py-2.5 px-3">Ativo</th>
+              <th class="py-2.5 px-3">Participante</th>
+              <th class="py-2.5 px-3">Tipologia</th>
+              <th class="py-2.5 px-3">Severidade</th>
+              <th class="py-2.5 px-3">Score / Z</th>
+              <th class="py-2.5 px-3">Latência</th>
+              <th class="py-2.5 px-3">Detalhe Técnico</th>
+            </tr>
+          </thead>
+          <tbody id="audit-history-table" class="divide-y divide-slate-800/60">
+            <tr><td colspan="8" class="py-6 text-center text-slate-500">Clique em "Auditoria Histórica" para carregar os dados do DuckDB.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    // Controle de Navegação entre Abas
+    function switchTab(tab) {
+      const viewLive = document.getElementById("view-live");
+      const viewAudit = document.getElementById("view-audit");
+      const btnLive = document.getElementById("tab-btn-live");
+      const btnAudit = document.getElementById("tab-btn-audit");
+
+      if (tab === "live") {
+        viewLive.classList.remove("hidden");
+        viewAudit.classList.add("hidden");
+        btnLive.className = "px-4 py-1.5 text-xs font-semibold rounded-md bg-emerald-600 text-white transition";
+        btnAudit.className = "px-4 py-1.5 text-xs font-semibold rounded-md text-slate-400 hover:text-white transition";
+      } else {
+        viewLive.classList.add("hidden");
+        viewAudit.classList.remove("hidden");
+        btnAudit.className = "px-4 py-1.5 text-xs font-semibold rounded-md bg-emerald-600 text-white transition";
+        btnLive.className = "px-4 py-1.5 text-xs font-semibold rounded-md text-slate-400 hover:text-white transition";
+        loadAuditData();
+      }
+    }
+
+    // Consulta Analítica ao DuckDB via REST API
+    async function loadAuditData() {
+      try {
+        const res = await fetch("/audit/summary");
+        if (!res.ok) return;
+        const data = await res.json();
+
+        document.getElementById("audit-total-kpi").innerText = data.total_alerts.toLocaleString("pt-BR");
+
+        // Renderiza Distribuição por Tipologia
+        const byTypeEl = document.getElementById("audit-by-type");
+        if (data.by_type.length === 0) {
+          byTypeEl.innerHTML = `<p class="text-slate-500">Nenhum alerta gravado ainda. Verifique se o <code>audit_worker.py</code> está ativo.</p>`;
+        } else {
+          byTypeEl.innerHTML = data.by_type.map(item => `
+            <div class="flex justify-between items-center bg-slate-950 px-3 py-2 rounded border border-slate-800">
+              <span class="font-mono text-slate-200">${item.anomaly_type}</span>
+              <div class="text-right font-mono">
+                <span class="text-emerald-400 font-bold">${item.count}</span>
+                <span class="text-slate-500 text-[11px] ml-2">(${item.avg_latency_ms} ms)</span>
+              </div>
+            </div>
+          `).join("");
+        }
+
+        // Renderiza Ranking por Participante
+        const byPartEl = document.getElementById("audit-by-participant");
+        if (data.by_participant.length === 0) {
+          byPartEl.innerHTML = `<p class="text-slate-500">Sem registros por participante.</p>`;
+        } else {
+          byPartEl.innerHTML = data.by_participant.map(item => `
+            <div class="flex justify-between items-center bg-slate-950 px-3 py-2 rounded border border-slate-800">
+              <span class="font-mono text-amber-300 font-semibold">${item.participant_id}</span>
+              <span class="font-mono text-white font-bold">${item.count} alertas</span>
+            </div>
+          `).join("");
+        }
+
+        // Renderiza Tabela Histórica
+        const tbody = document.getElementById("audit-history-table");
+        if (data.recent_alerts.length === 0) {
+          tbody.innerHTML = `<tr><td colspan="8" class="py-6 text-center text-slate-500">Nenhum registro encontrado no DuckDB.</td></tr>`;
+        } else {
+          tbody.innerHTML = data.recent_alerts.map(row => {
+            const dtFormatted = row.detected_at ? new Date(row.detected_at).toLocaleString("pt-BR") : "—";
+            const sevColor = row.severity === "CRITICAL" ? "text-rose-400" : "text-amber-400";
+            return `
+              <tr class="hover:bg-slate-800/40">
+                <td class="py-2 px-3 text-slate-400 whitespace-nowrap">${dtFormatted}</td>
+                <td class="py-2 px-3 font-bold text-white">${row.ticker}</td>
+                <td class="py-2 px-3 text-slate-300">${row.participant_id}</td>
+                <td class="py-2 px-3 text-emerald-400">${row.anomaly_type}</td>
+                <td class="py-2 px-3 font-bold ${sevColor}">${row.severity}</td>
+                <td class="py-2 px-3 text-slate-200">${Number(row.score).toFixed(2)}</td>
+                <td class="py-2 px-3 text-slate-400">${row.latency_ms} ms</td>
+                <td class="py-2 px-3 text-slate-300">${row.details}</td>
+              </tr>
+            `;
+          }).join("");
+        }
+      } catch (err) {
+        console.error("Erro ao consultar auditoria DuckDB:", err);
+      }
+    }
+
+    // --- Lógica do Monitoramento Live (WebSockets + Chart.js) ---
+    let selectedTicker = "PETR4";
+    const priceHistory = { PETR4: [], VALE3: [], ITUB4: [], BBDC4: [] };
+    const timeLabels = { PETR4: [], VALE3: [], ITUB4: [], BBDC4: [] };
+
+    let totalTicks = 0;
+    let totalAlerts = 0;
+    let latencySum = 0;
+    let truePositives = 0;
+
+    const ctx = document.getElementById("priceChart").getContext("2d");
+    const priceChart = new Chart(ctx, {
+      type: "line",
+      data: {
+        labels: timeLabels[selectedTicker],
+        datasets: [{
+          label: selectedTicker,
+          data: priceHistory[selectedTicker],
+          borderColor: "#10b981",
+          backgroundColor: "rgba(16, 185, 129, 0.1)",
+          borderWidth: 2,
+          pointRadius: 2,
+          tension: 0.2,
+          fill: true
+        }]
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        animation: false,
+        scales: {
+          x: { ticks: { color: "#64748b", maxTicksLimit: 8 }, grid: { color: "#1e293b" } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "#1e293b" } }
+        },
+        plugins: { legend: { display: false } }
+      }
+    });
+
+    function selectTicker(ticker) {
+      selectedTicker = ticker;
+      document.querySelectorAll(".ticker-btn").forEach(btn => {
+        btn.className = btn.innerText === ticker
+          ? "ticker-btn px-3 py-1 text-xs font-mono rounded bg-emerald-600 text-white"
+          : "ticker-btn px-3 py-1 text-xs font-mono rounded bg-slate-800 text-slate-300";
+      });
+      priceChart.data.labels = timeLabels[ticker];
+      priceChart.data.datasets[0].data = priceHistory[ticker];
+      priceChart.update();
+    }
+
+    function addTickRow(tick) {
+      const tbody = document.getElementById("ticks-table");
+      const timeStr = new Date(Number(tick.timestamp_ms)).toLocaleTimeString("pt-BR");
+      const isSpike = Number(tick.quantity) >= 15000;
+      const sideColor = tick.side === "BUY" ? "text-emerald-400" : "text-rose-400";
+
+      const row = document.createElement("tr");
+      row.className = isSpike ? "bg-amber-950/30" : "hover:bg-slate-800/40";
+      row.innerHTML = `
+        <td class="py-2 px-3 text-slate-400">${timeStr}</td>
+        <td class="py-2 px-3 font-bold text-white">${tick.ticker}</td>
+        <td class="py-2 px-3 text-slate-300">${tick.event_type}</td>
+        <td class="py-2 px-3 ${sideColor}">${tick.side}</td>
+        <td class="py-2 px-3 text-slate-200">${Number(tick.price).toFixed(2)}</td>
+        <td class="py-2 px-3 ${isSpike ? 'text-amber-400 font-bold' : 'text-slate-300'}">${Number(tick.quantity).toLocaleString("pt-BR")}</td>
+        <td class="py-2 px-3 text-slate-400">${tick.participant_id}</td>
+      `;
+      tbody.prepend(row);
+      while (tbody.children.length > 12) tbody.removeChild(tbody.lastChild);
+    }
+
+    function addAlertCard(alert) {
+      const emptyEl = document.getElementById("empty-alerts");
+      if (emptyEl) emptyEl.remove();
+
+      const feed = document.getElementById("alerts-feed");
+      const isCritical = alert.severity === "CRITICAL";
+      const badgeClass = isCritical
+        ? "bg-rose-950 text-rose-400 border-rose-800"
+        : "bg-amber-950 text-amber-400 border-amber-800";
+
+      const card = document.createElement("div");
+      card.className = "p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-1.5";
+      card.innerHTML = `
+        <div class="flex justify-between items-center">
+          <span class="text-[11px] font-mono px-2 py-0.5 rounded border ${badgeClass}">${alert.anomaly_type}</span>
+          <span class="text-[11px] font-mono text-emerald-400">${alert.latency_ms} ms</span>
+        </div>
+        <div class="flex justify-between text-xs font-bold text-white">
+          <span>${alert.ticker} • ${alert.participant_id}</span>
+          <span class="text-slate-400 font-normal">Real: ${alert.injected_ground_truth}</span>
+        </div>
+        <p class="text-xs text-slate-300 leading-relaxed">${alert.details}</p>
+      `;
+      feed.prepend(card);
+      while (feed.children.length > 30) feed.removeChild(feed.lastChild);
+    }
+
+    const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${protocol}//${window.location.host}/ws/live`);
+
+    ws.onopen = () => {
+      document.getElementById("ws-status").innerText = "STREAM ONLINE (WS)";
+    };
+
+    ws.onclose = () => {
+      document.getElementById("ws-status").innerText = "DESCONECTADO";
+      document.getElementById("ws-indicator").className = "w-3 h-3 rounded-full bg-rose-500";
+    };
+
+    ws.onmessage = (event) => {
+      const msg = JSON.parse(event.data);
+
+      if (msg.type === "TICK") {
+        const tick = msg.data;
+        totalTicks++;
+        document.getElementById("kpi-ticks").innerText = totalTicks.toLocaleString("pt-BR");
+
+        const t = tick.ticker;
+        if (priceHistory[t]) {
+          const timeLabel = new Date(Number(tick.timestamp_ms)).toLocaleTimeString("pt-BR");
+          priceHistory[t].push(Number(tick.price));
+          timeLabels[t].push(timeLabel);
+          if (priceHistory[t].length > 40) {
+            priceHistory[t].shift();
+            timeLabels[t].shift();
+          }
+          if (t === selectedTicker) priceChart.update();
+        }
+        addTickRow(tick);
+      }
+
+      if (msg.type === "ALERT") {
+        const alert = msg.data;
+        totalAlerts++;
+        latencySum += Number(alert.latency_ms);
+        if (alert.injected_ground_truth !== "NONE") truePositives++;
+
+        document.getElementById("kpi-alerts").innerText = totalAlerts;
+        document.getElementById("kpi-latency").innerText = `${Math.round(latencySum / totalAlerts)} ms`;
+        document.getElementById("kpi-accuracy").innerText = `${Math.round((truePositives / totalAlerts) * 100)}%`;
+
+        addAlertCard(alert);
+      }
+    };
+  </script>
+</body>
+</html>
