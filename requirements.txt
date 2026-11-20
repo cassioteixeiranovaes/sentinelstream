@@ -6,3 +6,6 @@ pydantic>=2.9.0
 river>=0.21.2
 numpy>=1.26.0
 duckdb>=1.1.0
+yfinance>=0.2.40
+httpx>=0.28.1
+python-dotenv>=1.2.4

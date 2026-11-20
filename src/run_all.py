@@ -1,28 +1,39 @@
+import argparse
 import subprocess
 import sys
 import threading
 import time
 import os
 
-# Códigos de cores ANSI para o terminal do Windows/VS Code
 COLORS = {
     "API": "\033[96m",       # Ciano
     "CONSUMER": "\033[92m",  # Verde
     "AUDIT": "\033[95m",     # Magenta
     "PRODUCER": "\033[93m",  # Amarelo
+    "B3_FEED": "\033[94m",   # Azul
     "RESET": "\033[0m",
 }
 
-SERVICES = [
-    ("API", [sys.executable, "-m", "uvicorn", "src.api:app", "--port", "8000"]),
-    ("CONSUMER", [sys.executable, "-m", "src.consumer"]),
-    ("AUDIT", [sys.executable, "-m", "src.audit_worker"]),
-    ("PRODUCER", [sys.executable, "-m", "src.producer"]),
-]
+
+def get_services(source: str) -> list[tuple[str, list[str]]]:
+    base_services = [
+        ("API", [sys.executable, "-m", "uvicorn", "src.api:app", "--port", "8000"]),
+        ("CONSUMER", [sys.executable, "-m", "src.consumer"]),
+        ("AUDIT", [sys.executable, "-m", "src.audit_worker"]),
+    ]
+
+    if source == "b3":
+        base_services.append(("B3_FEED", [sys.executable, "-m", "src.b3_producer"]))
+    elif source == "hybrid":
+        base_services.append(("B3_FEED", [sys.executable, "-m", "src.b3_producer"]))
+        base_services.append(("PRODUCER", [sys.executable, "-m", "src.producer"]))
+    else:
+        base_services.append(("PRODUCER", [sys.executable, "-m", "src.producer"]))
+
+    return base_services
 
 
 def stream_logs(name: str, pipe):
-    """Lê a saída de cada processo em tempo real e imprime com prefixo colorido."""
     color = COLORS.get(name, "")
     reset = COLORS["RESET"]
     try:
@@ -36,14 +47,23 @@ def stream_logs(name: str, pipe):
 
 
 def main():
-    # Habilita cores ANSI no terminal do Windows
+    parser = argparse.ArgumentParser(description="Orquestrador SentinelStream")
+    parser.add_argument(
+        "--source",
+        choices=["sim", "b3", "hybrid"],
+        default="sim",
+        help="Fonte de dados: 'sim' (Simulador), 'b3' (brapi.dev B3) ou 'hybrid' (Ambos)",
+    )
+    args = parser.parse_args()
+
     os.system("")
+    services = get_services(args.source)
     processes: list[tuple[str, subprocess.Popen]] = []
 
-    print("🚀 Iniciando ecossistema SentinelStream (Ctrl+C para encerrar todos)...\n")
+    print(f"🚀 Iniciando SentinelStream no modo [{args.source.upper()}] (Ctrl+C para encerrar)...\n")
 
     try:
-        for name, cmd in SERVICES:
+        for name, cmd in services:
             env = os.environ.copy()
             env["PYTHONUNBUFFERED"] = "1"
 
@@ -61,13 +81,10 @@ def main():
 
             t = threading.Thread(target=stream_logs, args=(name, proc.stdout), daemon=True)
             t.start()
-
-            # Pequena pausa para garantir que API e Consumer subam antes do Producer
             time.sleep(0.8)
 
         print("\n✅ Todos os serviços ativos! Acesse http://localhost:8000\n")
 
-        # Mantém o processo principal vivo monitorando os filhos
         while True:
             time.sleep(1)
             for name, proc in processes:
